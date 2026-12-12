@@ -69,6 +69,15 @@ public:
     // Click-to-audition from the UI (thread-safe)
     void auditionSlot (int slot, bool on);
 
+    // Chord Map page (message thread) ------------------------------------------
+    // Play / release an explicit set of notes as one held chord. id groups a press with its release.
+    void playNotes (int id, const std::vector<int>& notes, const juce::String& name, bool on);
+    // Replay notes "from memory" as timed hits: hits per beat (1, 2 or 3) in a mode
+    // (0 chord, 1 arpeggio, 2 bass, 3 strum). Recorded like any other chord when Rec is on.
+    void repeatHits (const std::vector<int>& notes, const juce::String& name, int hits, int mode);
+    int editorPage = 0;               // 0 = main page, 1 = Chord Map
+    int repeatMode = 0;
+
     // What is sounding now (written by audio thread, read by UI)
     std::atomic<int> lastSlot { -1 };
     std::atomic<int> lastNoteCount { 0 };
@@ -145,7 +154,44 @@ private:
         std::array<int, 16> vels {};
         std::array<double, 16> delaySec {};
         double seconds = 0.0;
+        bool custom = false;              // Chord Map chord: name carried with the event
+        std::array<char, 40> name {};
     };
+
+    struct CustomEvent
+    {
+        int type = 0;                     // 0 press, 1 release, 2 repeat hits
+        int id = 0;
+        int count = 0;
+        std::array<int, 16> notes {};
+        int hits = 1, mode = 0;
+        std::array<char, 40> name {};
+    };
+    struct CustomHeld
+    {
+        bool active = false;
+        int id = 0, count = 0;
+        std::array<int, 16> notes {};
+    };
+    struct Scheduled
+    {
+        juce::int64 time = 0;
+        bool on = true;
+        int serial = 0, count = 0;
+        std::array<int, 16> notes {};
+        std::array<int, 16> vels {};
+        std::array<char, 40> name {};
+    };
+    void pushCustom (const CustomEvent&);
+    void runCustom (juce::MidiBuffer& out, int numSamples);
+    void customOn (const CustomEvent&, juce::MidiBuffer& out, int pos, juce::int64 time);
+    void customOff (int id, juce::MidiBuffer& out, int pos, juce::int64 time);
+    juce::AbstractFifo customFifo { 64 };
+    std::array<CustomEvent, 64> customBuf {};
+    juce::SpinLock customWriteLock;
+    std::array<CustomHeld, 8> customHeld {};
+    std::vector<Scheduled> scheduled;
+    int hitSerial = 0, arpIndex = 0;
 
     void noteOn (int inputNote, int velocity, int channel, juce::int64 time, juce::MidiBuffer& out, int pos);
     void noteOff (int inputNote, juce::MidiBuffer& out, int pos, juce::int64 time);

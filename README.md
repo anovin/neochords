@@ -32,6 +32,14 @@ The style also changes the diatonic chords. For example, Gospel's tonic is a 6/9
 
 **Try Next** ranks five follow-up chords and says why each fits.
 
+**Chord Map page** (the **Chord Map** tab at the top) is a full-window chord pad laid out like the ChordMaps 2 screen. Everything on it plays through your instrument and records into the Chord Recorder.
+- **Key grid** (top left): each major key sits beside its relative minors. Tap one to change key; a minor key uses its relative major's map.
+- **Chord blocks:** I, ii, iii, IV, V and VI (VI is major, the secondary dominant that leads to ii). The big numeral plays the plain chord. The cells next to it play its variations: sus2, sus4, 6, M7, M9, 6/9, m7, m9, m7♭5, 7♭5, 7♯5, 7♭9♯5, 9♭5, 9♯5, 13sus4, 13♭9 and more. IV also has the borrowed m6 and mM7. Chords use your Voicing, Octave, Strum and Humanize settings.
+- **Interval pads** (top right): two-note intervals in the key, a 3rd, 4th, 5th or 6th, labelled by scale degree (for example 1 - 3). Higher rows play higher.
+- **Repeat pads:** replay the last chord you played. ♩ gives one hit, ♩♩ two hits and ♩♩♩ three hits, spread across a beat at the project tempo.
+- **Repeat modes:** **CHORD** plays the whole chord, **ARP** plays the next note each hit, **BASS** plays the bass note and **STR** plays a strum.
+- **Rec**, **Stop**, **Clear** and **⇣ Drag MIDI into FL** are in the control row, so you can capture a progression without leaving the page.
+
 **Producer Recipes (Neptunes / Sade tabs)**: the patterns and loops from the Neptunes + Sade chord field guide, ready to play. The 8 Neptunes patterns, 6 Sade patterns and their original loops are all written relative to the tonic, so they play in whatever key NoviChords is set to.
 - **▶** loads the recipe onto your keys (its chords sit on C, D, E… in order) and plays it at the project tempo. **⟳ Loop** repeats it.
 - **⇩ MIDI** writes the recipe straight into the Chord Recorder (at least 4 bars), ready to drag into FL Studio. No playing in is needed.

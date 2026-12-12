@@ -185,6 +185,7 @@ NoviChordsEditor::NoviChordsEditor (NoviChordsProcessor& p)
     setSize (W, H);
     refreshEngine();
     updateRecorderButtons();
+    applyPage();
     startTimerHz (30);
 }
 
@@ -201,6 +202,8 @@ void NoviChordsEditor::refreshEngine()
     shownSettings = proc.currentSettings();
     engine.update (shownSettings);
     currentSlot = proc.lastSlot.load();
+    if (currentSlot >= 0) memoryName = u (engine.chordName (currentSlot));
+    else if (currentSlot == -2) memoryName = mapNowName;
     suggestions = engine.suggest (currentSlot >= 0 ? currentSlot : 0, 5);
 }
 
@@ -242,6 +245,12 @@ void NoviChordsEditor::timerCallback()
         dirty = true;
     }
 
+    if (flashCell >= 0 && juce::Time::getMillisecondCounter() >= flashUntil)
+    {
+        flashCell = -1;
+        dirty = true;
+    }
+
     if (dirty)
         repaint();
     else if (proc.isRecording())
@@ -264,6 +273,8 @@ void NoviChordsEditor::resized()
     place (humanizeSlider, 70);
 
     voiceLeadButton.setBounds (W - 24 - 190, 20, 190, 26);
+    pageTabs[0] = { 600.0f, 18.0f, 70.0f, 26.0f };
+    pageTabs[1] = { 676.0f, 18.0f, 110.0f, 26.0f };
 
     const float rightX = (float) W - 24.0f - 300.0f;
     keyboardArea = { 24.0f, 136.0f, rightX - 16.0f - 24.0f, 220.0f };
@@ -319,6 +330,33 @@ void NoviChordsEditor::resized()
         const float cx = keyboardArea.getX() + kw * (afterWhite[i] + 1);
         keyRects[(size_t) blacks[i]] = { cx - bw * 0.5f, keyboardArea.getY(), bw, bh };
     }
+
+    if (proc.editorPage == 1)
+    {
+        // Chord Map page: a compact control row, then the map
+        int mx = 24;
+        auto put = [&] (juce::Component& c, int w) { c.setBounds (mx, top, w, h); mx += w + 12; };
+        put (voicingBox, 150);
+        put (octaveSlider, 60);
+        put (strumSlider, 70);
+        put (humanizeSlider, 70);
+        mx += 8;
+        recButton.setBounds (mx, top, 62, h);   mx += 68;
+        stopButton.setBounds (mx, top, 52, h);  mx += 58;
+        clearButton.setBounds (mx, top, 52, h);
+        dragStrip = { (float) W - 24.0f - 230.0f, (float) top - 4.0f, 230.0f, 38.0f };
+        layoutMap();
+    }
+}
+
+void NoviChordsEditor::applyPage()
+{
+    const bool map = proc.editorPage == 1;
+    for (auto* c : std::initializer_list<juce::Component*> { &keyBox, &scaleBox, &styleBox, &complexityBox, &quantizeBox, &saveButton })
+        c->setVisible (! map);
+    pressedCell = -1;
+    resized();
+    repaint();
 }
 
 //==============================================================================
@@ -410,10 +448,24 @@ void NoviChordsEditor::mouseWheelMove (const juce::MouseEvent& e, const juce::Mo
 
 void NoviChordsEditor::mouseDown (const juce::MouseEvent& e)
 {
+    for (int i = 0; i < 2; ++i)
+        if (pageTabs[(size_t) i].contains (e.position))
+        {
+            proc.editorPage = i;
+            applyPage();
+            return;
+        }
+
     dragStarted = false;
     dragFromStrip = dragStrip.contains (e.position) && ! take.empty() && ! proc.isRecording();
     if (dragFromStrip)
         return;
+
+    if (proc.editorPage == 1)
+    {
+        mapMouseDown (e.position);
+        return;
+    }
 
     for (int i = 0; i < 3; ++i)
         if (viewTabs[(size_t) i].contains (e.position))
@@ -545,6 +597,14 @@ void NoviChordsEditor::mouseDrag (const juce::MouseEvent& e)
 
 void NoviChordsEditor::mouseUp (const juce::MouseEvent&)
 {
+    if (pressedCell >= 0)
+    {
+        const auto& c = mapCells[(size_t) pressedCell];
+        if (c.kind == 1) proc.playNotes (1, {}, {}, false);
+        if (c.kind == 2) proc.playNotes (2, {}, {}, false);
+        pressedCell = -1;
+        repaint();
+    }
     if (pressedSlot >= 0)
     {
         proc.auditionSlot (pressedSlot, false);
@@ -582,6 +642,23 @@ void NoviChordsEditor::paint (juce::Graphics& g)
     g.drawText (u8 ("gospel · soul · neo-soul chord engine"), 170, 20, 400, 24, juce::Justification::centredLeft);
     g.setColour (panelEdge);
     g.fillRect (24.0f, 58.0f, (float) W - 48.0f, 1.0f);
+
+    static const char* pages[] = { "Main", "Chord Map" };
+    for (int i = 0; i < 2; ++i)
+    {
+        const bool on = proc.editorPage == i;
+        g.setColour (on ? gold : panelEdge.withAlpha (0.7f));
+        g.fillRoundedRectangle (pageTabs[(size_t) i], 13.0f);
+        g.setColour (on ? bg : cream);
+        g.setFont (font (13.0f, on));
+        g.drawText (pages[i], pageTabs[(size_t) i], juce::Justification::centred);
+    }
+
+    if (proc.editorPage == 1)
+    {
+        paintMapPage (g);
+        return;
+    }
 
     paintKeyboard (g);
     paintNowPlaying (g, nowArea);
@@ -656,6 +733,16 @@ void NoviChordsEditor::paintNowPlaying (juce::Graphics& g, juce::Rectangle<float
     drawPanel (g, r, "NOW PLAYING");
     auto a = r.reduced (16.0f, 12.0f).withTrimmedTop (22.0f);
 
+    if (currentSlot == -2)
+    {
+        g.setColour (cream);
+        g.setFont (font (32.0f, true));
+        g.drawFittedText (mapNowName, a.removeFromTop (42.0f).toNearestInt(), juce::Justification::centredLeft, 1, 0.5f);
+        g.setColour (gold);
+        g.setFont (font (15.0f, true));
+        g.drawText ("from the Chord Map", a.removeFromTop (24.0f), juce::Justification::centredLeft);
+        return;
+    }
     if (currentSlot < 0)
     {
         g.setColour (cream);
@@ -1654,5 +1741,353 @@ void NoviChordsEditor::paintRecorder (juce::Graphics& g, juce::Rectangle<float> 
         g.drawFittedText (recorderMessage, saveButton.getBounds().withX ((int) area.getX() + 14)
                                                 .withRight (saveButton.getX() - 8),
                           juce::Justification::centredLeft, 1, 0.8f);
+    }
+}
+
+//==============================================================================
+// Chord Map page — laid out like the ChordMaps 2 screen:
+// key grid · IV / iii · VI · ii · V · I chord blocks · two-note interval pads · repeat pads + modes
+int NoviChordsEditor::mapTonic() const
+{
+    // The map is a major-key map; a minor key uses its relative major's map.
+    return engine.minorMode() ? (shownSettings.key + 3) % 12 : shownSettings.key;
+}
+
+int NoviChordsEditor::intervalPitch (int step) const
+{
+    static const int major[] = { 0, 2, 4, 5, 7, 9, 11 };
+    const int oct = juce::roundToInt (proc.apvts.getRawParameterValue (ParamID::octave)->load());
+    const int octStep = step >= 0 ? step / 7 : -((6 - step) / 7);
+    const int deg = ((step % 7) + 7) % 7;
+    return juce::jlimit (0, 127, 48 + 12 * oct + mapTonic() + 12 * octStep + major[deg]);
+}
+
+void NoviChordsEditor::layoutMap()
+{
+    using Q = Quality;
+    mapCells.clear();
+    auto content = juce::Rectangle<float> (20.0f, 136.0f, (float) W - 40.0f, (float) H - 136.0f - 14.0f);
+    auto left = content.removeFromLeft (content.getWidth() * 0.675f);
+    content.removeFromLeft (14.0f);
+    auto right = content;
+
+    const float uw = left.getWidth() / 7.0f, uh = left.getHeight() / 9.0f;
+    auto cellAt = [&] (float col, float row, float wUnits = 1.0f, float hUnits = 1.0f) {
+        return juce::Rectangle<float> (left.getX() + col * uw, left.getY() + row * uh, wUnits * uw, hUnits * uh).reduced (2.5f);
+    };
+    auto chord = [&] (float col, float row, int semis, Q q, const char* label, bool big, bool teal, float wUnits = 1.0f) {
+        MapCell c; c.r = cellAt (col, row, wUnits); c.kind = 1; c.a = semis; c.q = q;
+        c.label = juce::String::fromUTF8 (label); c.big = big; c.teal = teal;
+        mapCells.push_back (c);
+    };
+
+    // Key grid (top-left, 3 rows tall): major | relative minor | relative minor | major
+    {
+        static const char* majL[]  = { "F", "B♭", "E♭", "A♭", "D♭", "G♭" };
+        static const int   majLp[] = { 5, 10, 3, 8, 1, 6 };
+        static const char* minL[]  = { "Dm", "Gm", "Cm", "Fm", "B♭m", "E♭m" };
+        static const int   minLp[] = { 2, 7, 0, 5, 10, 3 };
+        static const char* minR[]  = { "Am", "Em", "Bm", "F♯m", "C♯m", "G♯m" };
+        static const int   minRp[] = { 9, 4, 11, 6, 1, 8 };
+        static const char* majR[]  = { "C", "G", "D", "A", "E", "B" };
+        static const int   majRp[] = { 0, 7, 2, 9, 4, 11 };
+        const auto grid = juce::Rectangle<float> (left.getX(), left.getY(), 3.5f * uw, 3.0f * uh);
+        const float rh = grid.getHeight() / 6.0f;
+        const float wMaj = grid.getWidth() * 2.0f / 6.0f, wMin = grid.getWidth() / 6.0f;
+        for (int r = 0; r < 6; ++r)
+        {
+            float x = grid.getX();
+            const float y = grid.getY() + rh * (float) r;
+            auto key = [&] (float w, const char* label, int pc, bool minor) {
+                MapCell c; c.r = juce::Rectangle<float> (x, y, w, rh).reduced (2.5f); c.kind = 0; c.a = pc; c.b = minor ? 1 : 0;
+                c.label = juce::String::fromUTF8 (label);
+                mapCells.push_back (c);
+                x += w;
+            };
+            key (wMaj, majL[r], majLp[r], false);
+            key (wMin, minL[r], minLp[r], true);
+            key (wMin, minR[r], minRp[r], true);
+            key (wMaj, majR[r], majRp[r], false);
+        }
+    }
+
+    // IV block (2 rows) and iii block, to the right of the key grid
+    chord (3.5f, 0, 5, Q::Maj,     "IV",   true,  false, 1.5f);
+    chord (5.0f, 0, 5, Q::Sus2,    "sus2", false, false);
+    chord (6.0f, 0, 5, Q::Min6,    "m6",   false, false);
+    chord (3.5f, 1, 5, Q::Maj7,    "M7",   false, false, 1.5f);
+    chord (5.0f, 1, 5, Q::Maj9,    "M9",   false, false);
+    chord (6.0f, 1, 5, Q::MinMaj7, "mM7",  false, false);
+    chord (3.5f, 2, 4, Q::Min,     "iii",  true,  true, 1.5f);
+    chord (5.0f, 2, 4, Q::Min7,    "m7",   false, true);
+    chord (6.0f, 2, 4, Q::Min9,    "m9",   false, true);
+
+    // VI (major: the secondary dominant of ii)
+    chord (0, 3, 9, Q::Maj,      "VI",    true,  false);
+    chord (1, 3, 9, Q::Add9,     "add2",  false, false);
+    chord (2, 3, 9, Q::Sus2,     "sus2",  false, false);
+    chord (3, 3, 9, Q::Sus4,     "sus4",  false, false);
+    chord (4, 3, 9, Q::Dom7,     "7",     false, false);
+    chord (5, 3, 9, Q::Dom7b5,   "7♭5",   false, false);
+    chord (6, 3, 9, Q::Dom7s5,   "7♯5",   false, false);
+    chord (0, 4, 9, Q::Dom7sus4, "7sus4", false, false);
+    chord (1, 4, 9, Q::Dom9sus4, "9sus4", false, false);
+    chord (2, 4, 9, Q::Dom7b9,   "7♭9",   false, false);
+    chord (3, 4, 9, Q::Dom7b9s5, "7♭9♯5", false, false);
+    chord (4, 4, 9, Q::Dom9,     "9",     false, false);
+    chord (5, 4, 9, Q::Dom9b5,   "9♭5",   false, false);
+    chord (6, 4, 9, Q::Dom9s5,   "9♯5",   false, false);
+
+    // ii
+    chord (0, 5, 2, Q::Min,      "ii",    true,  true);
+    chord (1, 5, 2, Q::Sus2,     "sus2",  false, true);
+    chord (2, 5, 2, Q::Sus4,     "sus4",  false, true);
+    chord (3, 5, 2, Q::Min6,     "m6",    false, true);
+    chord (4, 5, 2, Q::Min7,     "m7",    false, true);
+    chord (5, 5, 2, Q::Min9,     "m9",    false, true);
+    chord (6, 5, 2, Q::HalfDim7, "m7♭5",  false, true);
+
+    // V (2 rows)
+    chord (0, 6, 7, Q::Maj,      "V",     true,  false);
+    chord (1, 6, 7, Q::Sus2,     "sus2",  false, false);
+    chord (2, 6, 7, Q::Sus4,     "sus4",  false, false);
+    chord (3, 6, 7, Q::Maj6,     "6",     false, false);
+    chord (4, 6, 7, Q::Dom9,     "9",     false, false);
+    chord (5, 6, 7, Q::Dom9b5,   "9♭5",   false, false);
+    chord (6, 6, 7, Q::Dom9s5,   "9♯5",   false, false);
+    chord (0, 7, 7, Q::Dom7,     "7",     false, false);
+    chord (1, 7, 7, Q::Dom7sus4, "7sus4", false, false);
+    chord (2, 7, 7, Q::Dom9sus4, "9sus4", false, false);
+    chord (3, 7, 7, Q::Dom7b9,   "7♭9",   false, false);
+    chord (4, 7, 7, Q::Dom13sus, "13sus4", false, false);
+    chord (5, 7, 7, Q::Dom13b9,  "13♭9",  false, false);
+    chord (6, 7, 7, Q::SixNine,  "6/9",   false, false);
+
+    // I
+    chord (0, 8, 0, Q::Maj,      "I",     true,  true);
+    chord (1, 8, 0, Q::Sus2,     "sus2",  false, true);
+    chord (2, 8, 0, Q::Sus4,     "sus4",  false, true);
+    chord (3, 8, 0, Q::Maj6,     "6",     false, true);
+    chord (4, 8, 0, Q::Maj7,     "M7",    false, true);
+    chord (5, 8, 0, Q::Maj9,     "M9",    false, true);
+    chord (6, 8, 0, Q::SixNine,  "6/9",   false, true);
+
+    // Right side: two-note interval pads (10 rows x 4: 3rd, 4th, 5th, 6th), descending in pitch
+    auto ints = right.removeFromTop (right.getHeight() * 0.615f);
+    right.removeFromTop (10.0f);
+    {
+        const float rh = ints.getHeight() / 10.0f, cw = ints.getWidth() / 4.0f;
+        for (int r = 0; r < 10; ++r)
+        {
+            const int lo = 11 - r;   // scale step of the lower note (11 = degree 5, an octave up)
+            for (int c = 0; c < 4; ++c)
+            {
+                const int hi = lo + 2 + c;
+                MapCell m; m.kind = 2; m.a = lo; m.b = hi;
+                m.r = juce::Rectangle<float> (ints.getX() + cw * (float) c, ints.getY() + rh * (float) r, cw, rh).reduced (2.0f);
+                m.label = juce::String (((lo % 7) + 7) % 7 + 1) + " - " + juce::String ((hi % 7 + 7) % 7 + 1);
+                mapCells.push_back (m);
+            }
+        }
+    }
+
+    // Repeat area: 4 single hits, 3 double hits, 2 triplet hits, then CHORD / ARP / BASS / STR
+    {
+        const float rh = right.getHeight() / 5.0f;
+        for (int row = 0; row < 3; ++row)
+        {
+            const int count = 4 - row;
+            auto band = right.removeFromTop (rh);
+            const float cw = band.getWidth() / (float) count;
+            for (int i = 0; i < count; ++i)
+            {
+                MapCell m; m.kind = 3; m.a = row + 1;
+                m.r = juce::Rectangle<float> (band.getX() + cw * (float) i, band.getY(), cw, rh).reduced (2.0f);
+                mapCells.push_back (m);
+            }
+        }
+        static const char* modes[] = { "CHORD", "ARP", "BASS", "STR" };
+        for (int row = 0; row < 2; ++row)
+        {
+            auto band = right.removeFromTop (rh);
+            auto wide = band.removeFromLeft (band.getWidth() * 0.6f);
+            for (int i = 0; i < 2; ++i)
+            {
+                MapCell m; m.kind = 4; m.a = row * 2 + i;
+                m.r = (i == 0 ? wide : band).reduced (2.0f);
+                m.label = modes[row * 2 + i];
+                mapCells.push_back (m);
+            }
+        }
+    }
+}
+
+bool NoviChordsEditor::mapMouseDown (juce::Point<float> p)
+{
+    for (int i = 0; i < (int) mapCells.size(); ++i)
+    {
+        const auto& c = mapCells[(size_t) i];
+        if (! c.r.contains (p)) continue;
+
+        if (c.kind == 0)
+        {
+            proc.setKeyAndScale (c.a, c.b ? Scale::Aeolian : Scale::Ionian);
+            refreshEngine();
+        }
+        else if (c.kind == 1)
+        {
+            Chord ch;
+            ch.root = ((mapTonic() + c.a - shownSettings.key) % 12 + 12) % 12;
+            ch.quality = c.q;
+            ch.diatonic = true;
+            const int oct = juce::roundToInt (proc.apvts.getRawParameterValue (ParamID::octave)->load());
+            auto notes = engine.voiceChord (ch, juce::jlimit (36, 96, 60 + 12 * oct), {}, false).all();
+            std::sort (notes.begin(), notes.end());
+            mapNowName = u (engine.chordNameOf (ch));
+            juce::StringArray nn;
+            for (int n : notes) nn.add (noteWithOctave (n));
+            mapNowNotes = nn.joinIntoString ("  ");
+            proc.playNotes (1, notes, mapNowName, true);
+            pressedCell = i;
+        }
+        else if (c.kind == 2)
+        {
+            const int lo = intervalPitch (c.a), hi = intervalPitch (c.b);
+            mapNowName = u (engine.noteName (lo)) + juce::String::fromUTF8 ("–") + u (engine.noteName (hi));
+            mapNowNotes = noteWithOctave (lo) + "  " + noteWithOctave (hi);
+            proc.playNotes (2, { lo, hi }, mapNowName, true);
+            pressedCell = i;
+        }
+        else if (c.kind == 3)
+        {
+            std::vector<int> mem;
+            const int n = proc.lastNoteCount.load();
+            for (int k = 0; k < n; ++k) mem.push_back (proc.lastNotes[(size_t) k].load());
+            if (! mem.empty())
+                proc.repeatHits (mem, memoryName.isNotEmpty() ? memoryName : juce::String ("Repeat"), c.a, proc.repeatMode);
+            flashCell = i;
+            flashUntil = juce::Time::getMillisecondCounter() + 160;
+        }
+        else if (c.kind == 4)
+        {
+            proc.repeatMode = c.a;
+        }
+        repaint();
+        return true;
+    }
+    return false;
+}
+
+void NoviChordsEditor::paintMapPage (juce::Graphics& g)
+{
+    const auto plate     = navy.darker (0.2f);
+    const auto blockBlue = indigo.interpolatedWith (juce::Colours::white, 0.22f);
+    const auto blockTeal = cyan.interpolatedWith (navy, 0.35f);
+    const auto keyGrey   = sand.interpolatedWith (navy, 0.35f);
+    const auto slate     = navy.interpolatedWith (cyan, 0.16f);
+
+    // control strip status: now playing + recorder
+    {
+        auto st = juce::Rectangle<float> ((float) clearButton.getRight() + 14.0f, 80.0f, dragStrip.getX() - (float) clearButton.getRight() - 24.0f, 46.0f);
+        g.setColour (cream);
+        g.setFont (font (14.0f, true));
+        g.drawText (mapNowName.isNotEmpty() ? juce::String::fromUTF8 ("▶ ") + mapNowName : juce::String ("Tap a chord"), st.removeFromTop (20.0f),
+                    juce::Justification::centredLeft, true);
+        g.setColour (muted);
+        g.setFont (font (11.0f));
+        juce::String recTxt;
+        if (proc.isRecording()) recTxt = juce::String::fromUTF8 ("● Recording · ") + juce::String ((int) take.size()) + " chords";
+        else if (! take.empty()) recTxt = juce::String::fromUTF8 ("✓ MIDI captured · ") + juce::String ((int) take.size()) + " chords";
+        else recTxt = mapNowNotes;
+        g.setColour (proc.isRecording() ? recRed : muted);
+        g.drawText (recTxt, st, juce::Justification::centredLeft, true);
+
+        const bool canDrag = ! take.empty() && ! proc.isRecording();
+        g.setColour (canDrag ? green.withAlpha (0.18f) : panelEdge.withAlpha (0.25f));
+        g.fillRoundedRectangle (dragStrip, 8.0f);
+        g.setColour (canDrag ? green : muted.withAlpha (0.5f));
+        g.drawRoundedRectangle (dragStrip.reduced (0.5f), 8.0f, 1.2f);
+        g.setFont (font (13.0f, true));
+        g.drawText (juce::String::fromUTF8 ("⇣  Drag MIDI into FL"), dragStrip, juce::Justification::centred);
+    }
+
+    // background plates
+    {
+        float minX = 1e9f, minY = 1e9f, maxX = 0, maxY = 0;
+        for (auto& c : mapCells) { minX = juce::jmin (minX, c.r.getX()); minY = juce::jmin (minY, c.r.getY()); maxX = juce::jmax (maxX, c.r.getRight()); maxY = juce::jmax (maxY, c.r.getBottom()); }
+        g.setColour (plate);
+        g.fillRoundedRectangle (juce::Rectangle<float> (minX, minY, maxX - minX, maxY - minY).expanded (5.0f), 6.0f);
+    }
+
+    const bool minorNow = engine.minorMode();
+    const bool flashing = juce::Time::getMillisecondCounter() < flashUntil;
+
+    for (int i = 0; i < (int) mapCells.size(); ++i)
+    {
+        const auto& c = mapCells[(size_t) i];
+        const bool pressed = i == pressedCell || (flashing && i == flashCell);
+        juce::Colour fill;
+        juce::Colour text = cream;
+        float fontSize = 20.0f;
+
+        if (c.kind == 0)
+        {
+            const bool sel = c.a == shownSettings.key && (c.b == 1) == minorNow;
+            fill = sel ? gold : keyGrey;
+            text = sel ? bg : cream;
+            fontSize = c.b ? 17.0f : 26.0f;
+        }
+        else if (c.kind == 1)
+        {
+            fill = c.teal ? blockTeal : blockBlue;
+            fontSize = c.big ? (c.r.getHeight() * 0.78f) : 19.0f;
+            text = c.big ? cream.withAlpha (0.82f) : cream;
+        }
+        else
+        {
+            fill = slate;
+            if (c.kind == 4 && c.a == proc.repeatMode) { fill = gold; text = bg; }
+            fontSize = c.kind == 2 ? 15.0f : 15.0f;
+        }
+        if (pressed) { fill = gold; text = bg; }
+
+        g.setColour (fill);
+        g.fillRoundedRectangle (c.r, 4.0f);
+        g.setColour (fill.brighter (0.25f).withAlpha (0.6f));
+        g.drawRoundedRectangle (c.r.reduced (0.5f), 4.0f, 1.0f);
+
+        if (c.kind == 3)
+        {
+            // note glyphs: one, two or three quarter notes
+            const float h = c.r.getHeight() * 0.62f;
+            const float headW = h * 0.36f, headH = h * 0.26f;
+            const float spacing = headW * 1.45f;
+            const float startX = c.r.getCentreX() - spacing * (float) (c.a - 1) * 0.5f;
+            g.setColour (text);
+            for (int k = 0; k < c.a; ++k)
+            {
+                const float cx = startX + spacing * (float) k;
+                const float by = c.r.getCentreY() + h * 0.36f;
+                juce::Path head;
+                head.addEllipse (cx - headW * 0.5f, by - headH * 0.5f, headW, headH);
+                head.applyTransform (juce::AffineTransform::rotation (-0.45f, cx, by));
+                g.fillPath (head);
+                g.fillRect (cx + headW * 0.36f, by - h * 0.78f, 1.8f, h * 0.78f);
+            }
+            continue;
+        }
+
+        g.setColour (text);
+        g.setFont (juce::Font (juce::FontOptions (juce::Font::getDefaultSerifFontName(), fontSize, juce::Font::plain)));
+        g.drawFittedText (c.label, c.r.reduced (3.0f).toNearestInt(), juce::Justification::centred, 1, 0.6f);
+    }
+
+    // chord name hint on the pressed cell
+    if (pressedCell >= 0 && mapCells[(size_t) pressedCell].kind == 1)
+    {
+        const auto& c = mapCells[(size_t) pressedCell];
+        g.setColour (bg);
+        g.setFont (font (11.0f, true));
+        g.drawText (mapNowName, c.r.reduced (4.0f, 2.0f), juce::Justification::bottomRight, true);
     }
 }

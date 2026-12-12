@@ -44,6 +44,13 @@ const QualityInfo& info (Quality q)
         { "11",        { 0, 7, 10, 14, 17 },        Family::Sus },       // Dom11 (no 3rd: the Neptunes "11")
         { "m6",        { 0, 3, 7, 9 },              Family::Minor },     // Min6
         { "maj7(6/9)", { 0, 4, 7, 9, 11, 14 },      Family::Major },     // Maj7Six9
+        { "sus2",      { 0, 2, 7 },                 Family::Sus },       // Sus2
+        { "6",         { 0, 4, 7, 9 },              Family::Major },     // Maj6
+        { "7♭5",       { 0, 4, 6, 10 },             Family::Dominant },  // Dom7b5
+        { "7♯5",       { 0, 4, 8, 10 },             Family::Dominant },  // Dom7s5
+        { "7♭9♯5",     { 0, 4, 8, 10, 13 },         Family::Dominant },  // Dom7b9s5
+        { "9♭5",       { 0, 4, 6, 10, 14 },         Family::Dominant },  // Dom9b5
+        { "9♯5",       { 0, 4, 8, 10, 14 },         Family::Dominant },  // Dom9s5
     };
     return table[(size_t) q];
 }
@@ -339,7 +346,11 @@ void ChordEngine::update (const Settings& settings)
 
 std::string ChordEngine::chordName (int slot) const
 {
-    const Chord& c = chord (slot);
+    return chordNameOf (chord (slot));
+}
+
+std::string ChordEngine::chordNameOf (const Chord& c) const
+{
     // Passing diminished chords read better spelled with sharps (C♯°7 rather than D♭°7).
     // The leading tone (C♯ in D minor) is spelled sharp as well.
     const Family fam = info (c.quality).family;
@@ -446,7 +457,11 @@ static double motionCost (const std::vector<int>& a, const std::vector<int>& b)
 
 Voiced ChordEngine::voice (int slot, int centre, const std::vector<int>& previousUpper, bool voiceLead) const
 {
-    const Chord& c = chord (slot);
+    return voiceChord (chord (slot), centre, previousUpper, voiceLead);
+}
+
+Voiced ChordEngine::voiceChord (const Chord& c, int centre, const std::vector<int>& previousUpper, bool voiceLead) const
+{
     const auto& ivs = info (c.quality).intervals;
     const int rootPc = (s.key + c.root) % 12;
     const int bassPc = c.bass >= 0 ? (s.key + c.bass) % 12 : rootPc;

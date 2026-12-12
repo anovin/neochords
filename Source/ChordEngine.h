@@ -24,6 +24,7 @@ enum class Quality
     Dom7sus4, Dom9sus4, Dom13sus,
     HalfDim7, HalfDim9, Dim7, AugMaj7,
     Dom11, Min6, Maj7Six9,
+    Sus2, Maj6, Dom7b5, Dom7s5, Dom7b9s5, Dom9b5, Dom9s5,
     Count
 };
 
@@ -161,6 +162,7 @@ public:
     const Chord& chord (int slot) const { return chords[(size_t) (((slot % 12) + 12) % 12)]; }
 
     std::string chordName (int slot) const;
+    std::string chordNameOf (const Chord&) const;   // any chord, root relative to the key
     std::string roman (int slot) const;
     std::vector<int> pitchClasses (int slot) const;   // absolute pitch classes, bass first
     int absoluteRoot (int slot) const { return (s.key + chord (slot).root) % 12; }
@@ -168,6 +170,7 @@ public:
     // centre = MIDI note the right hand should sit around.
     // voiceLead = false gives the same voicing every time for a given key and octave.
     Voiced voice (int slot, int centre, const std::vector<int>& previousUpper, bool voiceLead) const;
+    Voiced voiceChord (const Chord&, int centre, const std::vector<int>& previousUpper, bool voiceLead) const;
 
     std::vector<Suggestion> suggest (int fromSlot, int count = 5) const;
 

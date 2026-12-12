@@ -44,6 +44,29 @@ private:
     void paintRecorder (juce::Graphics&, juce::Rectangle<float>);
 
     void updateRecorderButtons();
+
+    // Chord Map page (laid out like ChordMaps 2) -------------------------------
+    struct MapCell
+    {
+        juce::Rectangle<float> r;
+        int kind = 0;        // 0 key, 1 chord, 2 interval, 3 repeat, 4 repeat mode
+        int a = 0, b = 0;    // key: pitch class / minor flag; chord: semitones above tonic; interval: scale steps; repeat: hits; mode: index
+        neo::Quality q = neo::Quality::Maj;
+        juce::String label;
+        bool big = false;    // block header (roman numeral)
+        bool teal = false;   // I / ii / iii blocks
+    };
+    void applyPage();
+    void layoutMap();
+    void paintMapPage (juce::Graphics&);
+    int mapTonic() const;
+    int intervalPitch (int step) const;
+    bool mapMouseDown (juce::Point<float>);
+    std::vector<MapCell> mapCells;
+    std::array<juce::Rectangle<float>, 2> pageTabs;
+    int pressedCell = -1, flashCell = -1;
+    juce::uint32 flashUntil = 0;
+    juce::String mapNowName, mapNowNotes, memoryName;
     void saveMidiToMusicFolder();
 
     NoviChordsProcessor& proc;

@@ -102,6 +102,9 @@ void NoviChordsProcessor::prepareToPlay (double sampleRate, int)
     lastUpper.clear();
     seqActive = false;
     seqNote = -1;
+    scheduled.clear();
+    scheduled.reserve (512);
+    for (auto& h : customHeld) h = CustomHeld {};
     seqRow.store (-1);
     seqStep.store (-1);
 }
@@ -128,6 +131,214 @@ void NoviChordsProcessor::playSteps (int rowId, const std::vector<int>& slots, c
     seqRow.store (rowId);
     seqStep.store (-1);
     seqStartReq.store (true);
+}
+
+//==============================================================================
+// Chord Map page: explicit chords, intervals and repeat hits
+static void copyName (std::array<char, 40>& dst, const juce::String& name)
+{
+    dst.fill (0);
+    name.copyToUTF8 (dst.data(), dst.size() - 1);
+}
+
+void NoviChordsProcessor::pushCustom (const CustomEvent& e)
+{
+    const juce::SpinLock::ScopedLockType lock (customWriteLock);
+    auto scope = customFifo.write (1);
+    if (scope.blockSize1 > 0) customBuf[(size_t) scope.startIndex1] = e;
+    else if (scope.blockSize2 > 0) customBuf[(size_t) scope.startIndex2] = e;
+}
+
+void NoviChordsProcessor::playNotes (int id, const std::vector<int>& notes, const juce::String& name, bool on)
+{
+    CustomEvent e;
+    e.type = on ? 0 : 1;
+    e.id = id;
+    e.count = juce::jmin ((int) notes.size(), 16);
+    for (int i = 0; i < e.count; ++i) e.notes[(size_t) i] = juce::jlimit (0, 127, notes[(size_t) i]);
+    copyName (e.name, name);
+    pushCustom (e);
+}
+
+void NoviChordsProcessor::repeatHits (const std::vector<int>& notes, const juce::String& name, int hits, int mode)
+{
+    if (notes.empty()) return;
+    CustomEvent e;
+    e.type = 2;
+    e.count = juce::jmin ((int) notes.size(), 16);
+    for (int i = 0; i < e.count; ++i) e.notes[(size_t) i] = juce::jlimit (0, 127, notes[(size_t) i]);
+    std::sort (e.notes.begin(), e.notes.begin() + e.count);
+    e.hits = juce::jlimit (1, 3, hits);
+    e.mode = juce::jlimit (0, 3, mode);
+    copyName (e.name, name);
+    pushCustom (e);
+}
+
+void NoviChordsProcessor::customOn (const CustomEvent& ev, juce::MidiBuffer& out, int pos, juce::int64 time)
+{
+    customOff (ev.id, out, pos, time);
+    CustomHeld* slotPtr = nullptr;
+    for (auto& h : customHeld) if (! h.active) { slotPtr = &h; break; }
+    if (slotPtr == nullptr) return;
+
+    const double strumSamples = pStrum->load() / 1000.0 * sr;
+    const float human = pHumanize->load() / 100.0f;
+    std::array<int, 16> vels {};
+    std::array<double, 16> delays {};
+
+    auto& h = *slotPtr;
+    h.active = true; h.id = ev.id; h.count = ev.count; h.notes = ev.notes;
+    for (int i = 0; i < ev.count; ++i)
+    {
+        const int note = ev.notes[(size_t) i];
+        const float jitter = 1.0f + human * (rng.nextFloat() * 2.0f - 1.0f);
+        const int vel = juce::jlimit (1, 127, juce::roundToInt (100.0f * jitter));
+        vels[(size_t) i] = vel;
+        delays[(size_t) i] = strumSamples * (double) i / sr;
+        if (refCount[1][(size_t) note]++ > 0)
+            out.addEvent (juce::MidiMessage::noteOff (1, note), pos);
+        auto msg = juce::MidiMessage::noteOn (1, note, (juce::uint8) vel);
+        const auto delay = (juce::int64) std::llround (strumSamples * (double) i);
+        if (delay == 0) out.addEvent (msg, pos);
+        else pending.push_back ({ time + delay, msg, 1000 + ev.id });
+    }
+
+    lastSlot.store (-2);   // a Chord Map chord (not a keyboard slot)
+    const int c = juce::jmin (ev.count, (int) lastNotes.size());
+    for (int i = 0; i < c; ++i) lastNotes[(size_t) i].store (ev.notes[(size_t) i]);
+    lastNoteCount.store (c);
+    playCounter.fetch_add (1);
+
+    if (recording.load())
+    {
+        CaptureEvent e;
+        e.on = true; e.inputNote = 1000 + ev.id; e.velocity = 100; e.custom = true; e.name = ev.name;
+        e.count = ev.count; e.notes = ev.notes; e.vels = vels; e.delaySec = delays; e.seconds = (double) time / sr;
+        pushCapture (e);
+    }
+}
+
+void NoviChordsProcessor::customOff (int id, juce::MidiBuffer& out, int pos, juce::int64 time)
+{
+    for (auto& h : customHeld)
+    {
+        if (! h.active || h.id != id) continue;
+        for (int i = 0; i < h.count; ++i)
+        {
+            const int note = h.notes[(size_t) i];
+            bool wasPending = false;
+            for (auto it = pending.begin(); it != pending.end();)
+            {
+                if (it->sourceNote == 1000 + id && it->msg.getNoteNumber() == note) { wasPending = true; it = pending.erase (it); }
+                else ++it;
+            }
+            auto& rc = refCount[1][(size_t) note];
+            rc = juce::jmax (0, rc - 1);
+            if (rc == 0 && ! wasPending)
+                out.addEvent (juce::MidiMessage::noteOff (1, note), pos);
+        }
+        h = CustomHeld {};
+        if (recording.load())
+        {
+            CaptureEvent e;
+            e.on = false; e.inputNote = 1000 + id; e.seconds = (double) time / sr;
+            pushCapture (e);
+        }
+    }
+}
+
+void NoviChordsProcessor::runCustom (juce::MidiBuffer& out, int numSamples)
+{
+    // incoming presses / releases / repeat requests
+    auto scope = customFifo.read (customFifo.getNumReady());
+    auto handle = [&] (int start, int size) {
+        for (int i = 0; i < size; ++i)
+        {
+            const auto& ev = customBuf[(size_t) (start + i)];
+            if (ev.type == 0) customOn (ev, out, 0, sampleClock);
+            else if (ev.type == 1) customOff (ev.id, out, 0, sampleClock);
+            else
+            {
+                // repeat hits: spread over one beat at the host tempo
+                const double beatSamples = 60.0 / hostBpm.load() * sr;
+                const double hitLen = beatSamples / (double) ev.hits;
+                const float human = pHumanize->load() / 100.0f;
+                for (int k = 0; k < ev.hits; ++k)
+                {
+                    Scheduled on;
+                    on.time = sampleClock + (juce::int64) std::llround (hitLen * k);
+                    on.serial = ++hitSerial;
+                    on.name = ev.name;
+                    std::vector<int> ns;
+                    if (ev.mode == 1)      ns.push_back (ev.notes[(size_t) (arpIndex++ % ev.count)]);   // arpeggio: next note
+                    else if (ev.mode == 2) ns.push_back (ev.notes[0] - (ev.notes[0] >= 36 ? 12 : 0));   // bass: lowest note, an octave down
+                    else                   ns.assign (ev.notes.begin(), ev.notes.begin() + ev.count);  // chord / strum
+                    on.count = (int) ns.size();
+                    for (int n = 0; n < on.count; ++n)
+                    {
+                        on.notes[(size_t) n] = ns[(size_t) n];
+                        const float jitter = 1.0f + human * (rng.nextFloat() * 2.0f - 1.0f);
+                        on.vels[(size_t) n] = juce::jlimit (1, 127, juce::roundToInt (100.0f * jitter));
+                    }
+                    if (ev.mode == 3)
+                    {
+                        // strum: stagger each note as its own scheduled hit, all released together
+                        const double gap = juce::jmax (0.012 * sr, pStrum->load() / 1000.0 * sr);
+                        for (int n = 0; n < on.count; ++n)
+                        {
+                            Scheduled one = on;
+                            one.count = 1; one.notes[0] = on.notes[(size_t) n]; one.vels[0] = on.vels[(size_t) n];
+                            one.time = on.time + (juce::int64) std::llround (gap * n);
+                            one.serial = n == 0 ? on.serial : ++hitSerial;
+                            scheduled.push_back (one);
+                            Scheduled off = one; off.on = false;
+                            off.time = on.time + (juce::int64) std::llround (hitLen * 0.92);
+                            scheduled.push_back (off);
+                        }
+                        continue;
+                    }
+                    scheduled.push_back (on);
+                    Scheduled off = on; off.on = false;
+                    off.time = on.time + (juce::int64) std::llround (hitLen * 0.92);
+                    scheduled.push_back (off);
+                }
+            }
+        }
+    };
+    handle (scope.startIndex1, scope.blockSize1);
+    handle (scope.startIndex2, scope.blockSize2);
+
+    // due scheduled hits
+    const juce::int64 blockEnd = sampleClock + numSamples;
+    std::stable_sort (scheduled.begin(), scheduled.end(), [] (const Scheduled& a, const Scheduled& b) { return a.time < b.time; });
+    while (! scheduled.empty() && scheduled.front().time < blockEnd)
+    {
+        const auto s = scheduled.front();
+        scheduled.erase (scheduled.begin());
+        const int pos = (int) juce::jlimit<juce::int64> (0, numSamples - 1, s.time - sampleClock);
+        for (int n = 0; n < s.count; ++n)
+        {
+            const int note = s.notes[(size_t) n];
+            auto& rc = refCount[1][(size_t) note];
+            if (s.on)
+            {
+                if (rc++ > 0) out.addEvent (juce::MidiMessage::noteOff (1, note), pos);
+                out.addEvent (juce::MidiMessage::noteOn (1, note, (juce::uint8) s.vels[(size_t) n]), pos);
+            }
+            else
+            {
+                rc = juce::jmax (0, rc - 1);
+                if (rc == 0) out.addEvent (juce::MidiMessage::noteOff (1, note), pos);
+            }
+        }
+        if (recording.load())
+        {
+            CaptureEvent e;
+            e.on = s.on; e.inputNote = 5000 + (s.serial % 100000); e.custom = true; e.name = s.name;
+            e.count = s.count; e.notes = s.notes; e.vels = s.vels; e.velocity = 100; e.seconds = (double) s.time / sr;
+            pushCapture (e);
+        }
+    }
 }
 
 //==============================================================================
@@ -487,6 +698,7 @@ void NoviChordsProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
     }
 
     runSequencer (out, numSamples);
+    runCustom (out, numSamples);
 
     for (const auto meta : midi)
     {
@@ -592,11 +804,18 @@ void NoviChordsProcessor::timerCallback()
 
             if (e.on)
             {
-                if (e.settings != nameEngine.settings())
-                    nameEngine.update (e.settings);
                 CapturedChord c;
-                c.name = juce::String::fromUTF8 (nameEngine.chordName (e.slot).c_str());
-                c.roman = juce::String::fromUTF8 (nameEngine.roman (e.slot).c_str());
+                if (e.custom)
+                {
+                    c.name = juce::String::fromUTF8 (e.name.data());
+                }
+                else
+                {
+                    if (e.settings != nameEngine.settings())
+                        nameEngine.update (e.settings);
+                    c.name = juce::String::fromUTF8 (nameEngine.chordName (e.slot).c_str());
+                    c.roman = juce::String::fromUTF8 (nameEngine.roman (e.slot).c_str());
+                }
                 c.notes.assign (e.notes.begin(), e.notes.begin() + e.count);
                 c.velocities.assign (e.vels.begin(), e.vels.begin() + e.count);
                 for (int k = 0; k < e.count; ++k)
@@ -712,6 +931,8 @@ void NoviChordsProcessor::getStateInformation (juce::MemoryBlock& dest)
     state.setProperty ("sigLength", sigLengthIndex, nullptr);
     state.setProperty ("sigLoop", sigLoop, nullptr);
     state.setProperty ("sigSource", sigSource, nullptr);
+    state.setProperty ("editorPage", editorPage, nullptr);
+    state.setProperty ("repeatMode", repeatMode, nullptr);
     state.setProperty ("recipeA", activeRecipeA.load(), nullptr);
     state.setProperty ("recipeB", activeRecipeB.load(), nullptr);
     if (auto xml = state.createXml())
@@ -729,6 +950,8 @@ void NoviChordsProcessor::setStateInformation (const void* data, int size)
             sigLengthIndex = juce::jlimit (0, 2, (int) tree.getProperty ("sigLength", 1));
             sigLoop = (bool) tree.getProperty ("sigLoop", false);
             sigSource = juce::jlimit (0, 2, (int) tree.getProperty ("sigSource", 0));
+            editorPage = juce::jlimit (0, 1, (int) tree.getProperty ("editorPage", 0));
+            repeatMode = juce::jlimit (0, 3, (int) tree.getProperty ("repeatMode", 0));
             activeRecipeA.store (juce::jlimit (-1, (int) neo::recipes().size() - 1, (int) tree.getProperty ("recipeA", -1)));
             activeRecipeB.store (juce::jlimit (-1, (int) neo::recipes().size() - 1, (int) tree.getProperty ("recipeB", -1)));
             apvts.replaceState (tree);
