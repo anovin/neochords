@@ -64,7 +64,7 @@ private:
     bool mapMouseDown (juce::Point<float>);
     std::vector<MapCell> mapCells;
     std::array<juce::Rectangle<float>, 2> pageTabs;
-    int pressedCell = -1, flashCell = -1;
+    int pressedCell = -1, flashCell = -1, pressedStrip = 0;
     juce::uint32 flashUntil = 0;
     juce::String mapNowName, mapNowNotes, memoryName;
     void saveMidiToMusicFolder();

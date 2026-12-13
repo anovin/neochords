@@ -1943,11 +1943,33 @@ bool NoviChordsEditor::mapMouseDown (juce::Point<float> p)
             const int oct = juce::roundToInt (proc.apvts.getRawParameterValue (ParamID::octave)->load());
             auto notes = engine.voiceChord (ch, juce::jlimit (36, 96, 60 + 12 * oct), {}, false).all();
             std::sort (notes.begin(), notes.end());
+
+            // Four vertical strips per chord: left = the voicing as set, each strip to the right
+            // keeps the bass and lifts the upper notes one inversion higher.
+            const int strip = juce::jlimit (0, 3, (int) ((p.x - c.r.getX()) / (c.r.getWidth() / 4.0f)));
+            if (notes.size() >= 3)
+            {
+                std::vector<int> upper (notes.begin() + 1, notes.end());
+                for (int k = 0; k < strip; ++k)
+                {
+                    auto lowest = std::min_element (upper.begin(), upper.end());
+                    *lowest += 12;
+                    while (std::count (upper.begin(), upper.end(), *lowest) > 1) *lowest += 12;
+                }
+                std::sort (upper.begin(), upper.end());
+                notes.resize (1);
+                notes.insert (notes.end(), upper.begin(), upper.end());
+                for (auto& n : notes) n = juce::jlimit (0, 127, n);
+            }
+            pressedStrip = strip;
             mapNowName = u (engine.chordNameOf (ch));
+            static const char* stripNames[] = { "", u8" · inv 1", u8" · inv 2", u8" · inv 3" };
+            const juce::String displayName = mapNowName + juce::String::fromUTF8 (stripNames[strip]);
             juce::StringArray nn;
             for (int n : notes) nn.add (noteWithOctave (n));
             mapNowNotes = nn.joinIntoString ("  ");
             proc.playNotes (1, notes, mapNowName, true);
+            mapNowName = displayName;
             pressedCell = i;
         }
         else if (c.kind == 2)
@@ -2049,10 +2071,36 @@ void NoviChordsEditor::paintMapPage (juce::Graphics& g)
             if (c.kind == 4 && c.a == proc.repeatMode) { fill = gold; text = bg; }
             fontSize = c.kind == 2 ? 15.0f : 15.0f;
         }
-        if (pressed) { fill = gold; text = bg; }
+        if (pressed && c.kind != 1) { fill = gold; text = bg; }
 
-        g.setColour (fill);
-        g.fillRoundedRectangle (c.r, 4.0f);
+        if (c.kind == 1 && i == pressedCell)
+        {
+            // only the pressed strip lights up
+            g.setColour (c.teal ? blockTeal : blockBlue);
+            g.fillRoundedRectangle (c.r, 4.0f);
+            const float sw = c.r.getWidth() / 4.0f;
+            g.setColour (gold);
+            g.fillRoundedRectangle (c.r.withX (c.r.getX() + sw * (float) pressedStrip).withWidth (sw), 3.0f);
+            text = cream;
+        }
+        else
+        {
+            g.setColour (fill);
+            g.fillRoundedRectangle (c.r, 4.0f);
+        }
+        if (c.kind == 1)
+        {
+            // the four vertical strips, as on the ChordMaps screen
+            const float sw = c.r.getWidth() / 4.0f;
+            for (int k = 1; k < 4; ++k)
+            {
+                const float x = c.r.getX() + sw * (float) k;
+                g.setColour (juce::Colours::black.withAlpha (0.16f));
+                g.fillRect (x - 1.0f, c.r.getY() + 2.0f, 1.0f, c.r.getHeight() - 4.0f);
+                g.setColour (juce::Colours::white.withAlpha (0.10f));
+                g.fillRect (x, c.r.getY() + 2.0f, 1.0f, c.r.getHeight() - 4.0f);
+            }
+        }
         g.setColour (fill.brighter (0.25f).withAlpha (0.6f));
         g.drawRoundedRectangle (c.r.reduced (0.5f), 4.0f, 1.0f);
 
@@ -2086,7 +2134,7 @@ void NoviChordsEditor::paintMapPage (juce::Graphics& g)
     if (pressedCell >= 0 && mapCells[(size_t) pressedCell].kind == 1)
     {
         const auto& c = mapCells[(size_t) pressedCell];
-        g.setColour (bg);
+        g.setColour (cream);
         g.setFont (font (11.0f, true));
         g.drawText (mapNowName, c.r.reduced (4.0f, 2.0f), juce::Justification::bottomRight, true);
     }
